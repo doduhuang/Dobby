@@ -109,6 +109,28 @@ bool OSThread::Start() {
 
 // --- memory
 
+/* shadowhook M4a：可执行页分配重定向钩子（far-only）。
+ *
+ * 作用：非 null 时，OSMemory::Allocate 的「far/general」分配（fixed_address==nullptr）
+ *       改走此回调，而非匿名 mmap。宿主（shadowhook）把它接到内核 Ghost Memory，
+ *       使 Dobby 给 libart hook 造的 far 跳板页从 /proc/self/maps 查无。
+ * 原理：Dobby 的 far 跳板用 `LDR X16,[PC,#k]; BR X16`（绝对 64-bit 跳转）——正是
+ *       App 级检测器扫 maps 时识别的 trampoline 特征。把这些页移入 ghost（真 VMA
+ *       + 内核 maps_hide）后 /proc/self/maps 读不到 → trampoline_pattern_hits→0。
+ * 仅 far：near 分配器（NearMemoryAllocator）用 fixed_address 找近址，拿到非请求页即
+ *         FATAL_LOG 直接崩——绝不能让外部分配器掺和；OSMemory::Allocate 仅在
+ *         fixed_address==nullptr 时走它（见下）。
+ * 参数：size  = 请求字节数（Dobby 传 PageSize()）
+ *       access= PROT_* 位（GetProtectionFromMemoryPermission 的结果）；此处仅原样转发，
+ *               不对其值做假设。当前 far 分配（MemoryAllocator 两步法）均以 kNoAccess(=0)
+ *               进入，Dobby 随后用 SetPermission 调权限。
+ *       hint  = 期望地址（当前 far 路径恒为 nullptr）
+ * 返回：分配到的页（须页对齐），或 nullptr 表示失败（Dobby 按分配失败处理）。
+ * 默认 nullptr = 保持原生 mmap 行为（不接宿主时 Dobby 行为完全不变）。
+ * 契约：宿主侧声明必须与此签名逐字一致（extern "C" void *(*)(size_t,int,void*)），
+ *       否则经此函数指针调用即 UB（参数类型不符 C ABI 约定）。 */
+extern "C" void *(*g_dobby_exec_alloc)(size_t size, int access, void *hint) = nullptr;
+
 static int GetProtectionFromMemoryPermission(MemoryPermission access) {
   int prot = 0;
   if (access & MemoryPermission::kRead)
@@ -130,6 +152,16 @@ void *OSMemory::Allocate(size_t size, MemoryPermission access) {
 
 void *OSMemory::Allocate(size_t size, MemoryPermission access, void *fixed_address) {
   int prot = GetProtectionFromMemoryPermission(access);
+
+  /* shadowhook M4a：far 分配（fixed_address==nullptr）若已接 g_dobby_exec_alloc 则走它
+   * （典型→内核 Ghost Memory，far 跳板页从 /proc/self/maps 查无）。
+   * near 分配（fixed_address!=nullptr）保持原 mmap：NearMemoryAllocator 拿到非请求页会
+   * FATAL_LOG 崩，绝不能让外部分配器替它选址。
+   * 回调返回 nullptr（如 ghost 失败）→ 直接返回 nullptr（fail-closed，不静默回退 mmap）。 */
+  if (g_dobby_exec_alloc != nullptr && fixed_address == nullptr) {
+    /* 此分支已保证 fixed_address==nullptr；显式传 nullptr 表达「far 无 hint」语义。 */
+    return g_dobby_exec_alloc(size, prot, nullptr);
+  }
 
   int flags = MAP_PRIVATE | MAP_ANONYMOUS;
   if (fixed_address != nullptr) {
