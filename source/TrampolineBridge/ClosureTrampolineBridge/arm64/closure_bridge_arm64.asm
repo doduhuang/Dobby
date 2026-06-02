@@ -54,8 +54,12 @@ ldr x1, [sp, #(2 * 8 + 2 * 8 + 30 * 8 + 8 * 16)]
 adrp TMP_REG_0, cdecl(common_closure_bridge_handler)@PAGE
 add TMP_REG_0, TMP_REG_0, cdecl(common_closure_bridge_handler)@PAGEOFF
 #else
-adrp x17, cdecl(common_closure_bridge_handler)
-add  x17, x17, :lo12:cdecl(common_closure_bridge_handler)
+// GOT 间接引用：AArch64 ELF shared library 规范要求通过 GOT 取外部符号地址。
+// ADRP + ADD :lo12: 是静态链接（absolute relocation R_AARCH64_ADR_PREL_PG_HI21）
+// 在 shared lib 中被 ld.lld 拒绝；改为 ADRP + LDR :got_lo12: 生成 GOT 条目
+// （R_AARCH64_ADR_GOT_PAGE + R_AARCH64_LD64_GOT_LO12_NC），PIC-safe。
+adrp x17, :got:cdecl(common_closure_bridge_handler)
+ldr  x17, [x17, :got_lo12:cdecl(common_closure_bridge_handler)]
 #endif
 blr TMP_REG_0
 
