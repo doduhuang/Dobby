@@ -27,10 +27,16 @@ Trampoline *GenerateNormalTrampolineBuffer(addr_t from, addr_t to) {
     _ br(TMP_REG_0);
     DEBUG_LOG("[trampoline] use [adrp, add, br]");
   } else {
-    tramp_type = TRAMPOLINE_ARM64_LDR_BR;
-    CodeGen codegen(&turbo_assembler_);
-    codegen.LiteralLdrBranch((uint64_t)to);
-    DEBUG_LOG("[trampoline] use [ldr, br, #label]");
+    /* shadowhook wxshadow 适配（2026-08-16）：far stub 由 [LDR literal; BR; .dword]
+     * 改为 [MOVZ; MOVK x3; BR] literal-free 形式。
+     * 原因：stub 经 DobbyCodePatch → wxshadow 影子页下发后，执行视图在 shadow、
+     * 数据读视图在原页——同页 LDR literal 会读到原页垃圾（ng1ok 同页 livelock 同类）。
+     * MOVZ/MOVK 不读任何内存，任意 64 位地址可达；stub 16B→20B，
+     * trampoline_size()/relocator 按实际 buffer 自适应。 */
+    tramp_type = TRAMPOLINE_ARM64_MOV_MOVK_BR;
+    _ Mov(TMP_REG_0, (uint64_t)to);
+    _ br(TMP_REG_0);
+    DEBUG_LOG("[trampoline] use [movz, movk x3, br] (literal-free)");
   }
 
   // bind all labels
