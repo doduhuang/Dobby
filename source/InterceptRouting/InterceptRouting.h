@@ -56,6 +56,11 @@ struct InterceptRouting {
 
   virtual void Active() {
     __FUNC_CALL_TRACE__();
+    /* shadowhook fail-closed：relocation 等前置步骤已置 error 时禁止下发入口
+     * patch——否则 relocated 为空但 prologue 已改写，目标函数首次调用即崩。
+     * （上游顺序 BuildRouting→Active→error 检查，error 置位时 patch 已落地。） */
+    if (error)
+      return;
     auto ret = DobbyCodePatch((void *)entry->addr, (uint8_t *)trampoline_addr(), trampoline_size());
     error |= (ret != 0);
   }

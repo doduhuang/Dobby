@@ -119,6 +119,11 @@ struct relo_ctx_t {
     cursor = origin->addr();
   }
 
+  /* shadowhook fail-closed：覆写窗口内出现不支持安全搬迁的指令形态时置位，
+   * relocate() 返回 -1 且 relocated 保持空块（上游 UNIMPLEMENTED()=FATAL_LOG
+   * 会直接 abort 宿主进程——安装期崩 App，不可接受）。 */
+  bool unsupported_literal_ = false;
+
   uint32_t preferred_relo_size() {
     return origin->size;
   }
@@ -199,15 +204,23 @@ int relo_ctx_t::relocate(bool branch) {
       int rt = decode_rt(inst);
       char opc = bits(inst, 30, 31);
 
+      if (opc >= 0b10) {
+        /* LDRSW(0b10)/PRFM(0b11) literal：上游 UNIMPLEMENTED()=FATAL_LOG 直接
+         * abort 宿主进程。改 fail-closed：放弃本次 relocation，空 relocated 让
+         * GenerateRelocatedCode 的 size==0 检查置 error → DobbyHook 返回失败，
+         * hook 不安装、目标函数不被改写（比静默搬错/安装期崩进程安全）。 */
+        ERROR_LOG("[relo_arm64] unsupported literal form opc=%d at %p; hook rejected",
+                  (int)opc, (void *)origin_cursor());
+        unsupported_literal_ = true;
+        break;
+      }
+
       {
         _ Mov(TMP_REG_0, dst);
         if (opc == 0b00)
           _ ldr(W(rt), MemOperand(TMP_REG_0, 0));
-        else if (opc == 0b01)
+        else
           _ ldr(X(rt), MemOperand(TMP_REG_0, 0));
-        else {
-          UNIMPLEMENTED();
-        }
       }
     } else if (inst_is_adr(inst)) {
       DEBUG_LOG("%d:relo <adr> at %p", relocated_insn_count++, origin_cursor());
@@ -317,6 +330,12 @@ int relo_ctx_t::relocate(bool branch) {
     }
 
     this->cursor += sizeof(uint32_t);
+  }
+
+  if (unsupported_literal_) {
+    /* fail-closed：不产出任何 relocated 代码（成员 relocated 保持默认空块），
+     * 调用方经 relocated.size==0 判失败。 */
+    return -1;
   }
 
   correct_final_relo_size();
